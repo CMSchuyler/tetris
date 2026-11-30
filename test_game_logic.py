@@ -1,10 +1,10 @@
 import re
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from game_logic import HEIGHT, KINDS, WIDTH, Game, clear_lines, new_piece
-from tetris import frame, resize_message
+from tetris import Match, frame, match_frame, read_key, resize_message
 
 
 class ClearLinesTests(unittest.TestCase):
@@ -132,6 +132,54 @@ class GameTests(unittest.TestCase):
         self.assertEqual(game.board, before)
 
 
+class MatchTests(unittest.TestCase):
+    @patch("game_logic.choice", return_value="T")
+    def test_mode_switch_starts_fresh_boards(self, _):
+        match = Match(0)
+        solo = match.players[0].game
+        solo.score = 100
+        self.assertFalse(match.select_mode("1", 1))
+        self.assertIs(match.players[0].game, solo)
+
+        self.assertTrue(match.select_mode("2", 2))
+        self.assertEqual(len(match.players), 2)
+        left, right = (player.game for player in match.players)
+        self.assertEqual((left.score, right.score), (0, 0))
+        self.assertIsNot(left.board, right.board)
+        self.assertTrue(match.select_mode("1", 3))
+        self.assertEqual(len(match.players), 1)
+        self.assertEqual(match.minimum_columns, 40)
+        self.assertIsNot(match.players[0].game, left)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_duo_controls_route_to_one_board(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        right_start = right.active
+        self.assertTrue(match.command("a"))
+        self.assertEqual(left.active.x, 2)
+        self.assertEqual(right.active, right_start)
+        left_before = left.active
+        for key in ("right", "up", "down"):
+            self.assertTrue(match.command(key))
+        self.assertEqual((right.active.x, right.active.y), (4, 1))
+        self.assertNotEqual(right.active.grid, right_start.grid)
+        self.assertEqual(left.active, left_before)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_surviving_board_continues_falling(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        self.assertTrue(match.tick(0.5))
+        self.assertEqual((left.active.y, right.active.y), (1, 1))
+        left.active = None
+        self.assertTrue(match.tick(1.0))
+        self.assertIsNone(left.active)
+        self.assertEqual(right.active.y, 2)
+
+
 class TerminalFrameTests(unittest.TestCase):
     def test_game_frame_respects_size_and_shows_final_score(self):
         game = Game()
@@ -148,6 +196,24 @@ class TerminalFrameTests(unittest.TestCase):
         lines = resize_message(12, 2)
         self.assertEqual(len(lines), 2)
         self.assertLess(max(map(len, lines)), 12)
+
+    def test_duo_frame_fits_and_displays_each_score(self):
+        match = Match(0)
+        match.select_mode("2", 0)
+        match.players[0].game.score = 100
+        match.players[1].game.score = 200
+        lines = [re.sub(r"\x1b\[[\d;]*m", "", line) for line in match_frame(match)]
+        self.assertLessEqual(len(lines), 28)
+        self.assertLess(max(map(len, lines)), match.minimum_columns)
+        self.assertTrue(any("Score 100" in line and "Score 200" in line for line in lines))
+        self.assertIn("Resize to 50 x 28", resize_message(49, 28, match.minimum_columns))
+
+    def test_windows_extended_keys_decode_to_arrows(self):
+        for extended, arrow in (("K", "left"), ("M", "right"), ("P", "down"), ("H", "up")):
+            with self.subTest(arrow=arrow):
+                console = Mock()
+                console.getwch.side_effect = ["\xe0", extended]
+                self.assertEqual(read_key(console), arrow)
 
 
 if __name__ == "__main__":

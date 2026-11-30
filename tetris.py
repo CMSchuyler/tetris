@@ -4,6 +4,7 @@ import os
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from game_logic import Game
 
@@ -13,13 +14,67 @@ MUTED = "\x1b[90m"
 STACK = "\x1b[93m"
 FALL_INTERVAL = 0.5
 MIN_COLUMNS, MIN_ROWS = 40, 28
+DUAL_COLUMNS = 50
+MODE_HINT = "1 Solo  2 Duo  Q Quit"
+CONTROLS = (
+    {"a": "left", "d": "right", "s": "down", "w": "rotate"},
+    {"left": "left", "right": "right", "down": "down", "up": "rotate"},
+)
+ARROW_KEYS = {"K": "left", "M": "right", "P": "down", "H": "up"}
 
 
-def frame(game):
+@dataclass
+class Player:
+    game: Game
+    next_fall: float
+
+
+class Match:
+    def __init__(self, now):
+        self._new_round(1, now)
+
+    def _new_round(self, count, now):
+        self.players = tuple(Player(Game(), now + FALL_INTERVAL) for _ in range(count))
+
+    @property
+    def minimum_columns(self):
+        return DUAL_COLUMNS if len(self.players) == 2 else MIN_COLUMNS
+
+    def select_mode(self, key, now):
+        if key not in ("1", "2") or int(key) == len(self.players):
+            return False
+        self._new_round(int(key), now)
+        return True
+
+    def restart_fall(self, now):
+        for player in self.players:
+            player.next_fall = now + FALL_INTERVAL
+
+    def command(self, key):
+        for player, controls in zip(self.players, CONTROLS):
+            game = player.game
+            action = controls.get(key)
+            if action in ("left", "right"):
+                return game.move(-1 if action == "left" else 1)
+            if action == "rotate":
+                return game.rotate()
+            if action == "down":
+                return game.step_down()
+        return False
+
+    def tick(self, now):
+        changed = False
+        for player in self.players:
+            if now >= player.next_fall and player.game.step_down():
+                player.next_fall = now + FALL_INTERVAL
+                changed = True
+        return changed
+
+
+def board_lines(game):
     active_cells = set(game.active.cells()) if game.active is not None else set()
-    state = "Playing" if game.active is not None else "Game over"
-    side = {1: f"{ACCENT}Score {game.score}{RESET}", 4: f"{MUTED}STATE{RESET}", 5: state}
-    lines = [f"{ACCENT}TERMINAL TETRIS{RESET}", f"{MUTED}+{'-' * 20}+{RESET}"]
+    border = f"{MUTED}+{'-' * 20}+{RESET}"
+    lines = [border]
     for y, row in enumerate(game.board):
         cells = []
         for x, occupied in enumerate(row):
@@ -29,22 +84,46 @@ def frame(game):
                 cells.append(f"{STACK}##{RESET}")
             else:
                 cells.append("  ")
-        line = f"{MUTED}|{RESET}{''.join(cells)}{MUTED}|{RESET}"
-        if y in side:
-            line += f"  {side[y]}"
-        lines.append(line)
-    lines.append(f"{MUTED}+{'-' * 20}+{RESET}")
-    if game.active is None:
-        lines.extend((f"Final score {game.score}", "Q Quit"))
-    else:
-        lines.extend(("A/D Move   W Rotate", "S   Down   Q Quit"))
+        lines.append(f"{MUTED}|{RESET}{''.join(cells)}{MUTED}|{RESET}")
+    lines.append(border)
     return lines
 
 
-def resize_message(columns, rows):
-    lines = ("Resize to 40 x 28", "Paused | Q Quit")
+def game_status(game):
+    return "Playing" if game.active is not None else "Game over"
+
+
+def frame(game):
+    lines = [f"{ACCENT}TERMINAL TETRIS / SOLO{RESET}", *board_lines(game)]
+    lines[3] += f"  {ACCENT}Score {game.score}{RESET}"
+    lines[6] += f"  {MUTED}STATE{RESET}"
+    lines[7] += f"  {game_status(game)}"
+    if game.active is None:
+        lines.append(f"Final score {game.score}")
+    else:
+        lines.append("A/D Move  S Down  W Rotate")
+    lines.append(MODE_HINT)
+    return lines
+
+
+def match_frame(match):
+    if len(match.players) == 1:
+        return frame(match.players[0].game)
+
+    left, right = (player.game for player in match.players)
+    lines = [f"{ACCENT}TERMINAL TETRIS / DUO{RESET}", f"{'P1 | A/D/S/W':26}P2 | Arrows"]
+    lines.extend(f"{a}    {b}" for a, b in zip(board_lines(left), board_lines(right)))
+    left_score, right_score = f"Score {left.score}", f"Score {right.score}"
+    lines.append(f"{left_score:26}{right_score}")
+    lines.append(f"{game_status(left):26}{game_status(right)}")
+    lines.append(MODE_HINT)
+    return lines
+
+
+def resize_message(columns, rows, minimum_columns=MIN_COLUMNS):
+    lines = (f"Resize to {minimum_columns} x {MIN_ROWS}", f"Paused | {MODE_HINT}")
     if columns <= len(lines[0]):
-        lines = ("Resize window", "40 x 28 min", "Q Quit")
+        lines = ("Resize window", f"{minimum_columns} x {MIN_ROWS} min", "Q Quit")
     return [line[:max(0, columns - 1)] for line in lines[:rows]]
 
 
@@ -78,44 +157,40 @@ def terminal_screen():
             console.SetConsoleMode(handle, original_mode.value)
 
 
+def read_key(console_input):
+    if not console_input.kbhit():
+        return None
+    key = console_input.getwch()
+    if key in ("\x00", "\xe0"):
+        return ARROW_KEYS.get(console_input.getwch())
+    return key.lower()
+
 def play():
     import msvcrt
 
-    game = Game()
+    match = Match(time.monotonic())
     size = None
-    next_fall = 0.0
+    too_small = True
     while True:
         now = time.monotonic()
         current_size = os.get_terminal_size(sys.stdout.fileno())
         columns, rows = current_size
-        paused = columns < MIN_COLUMNS or rows < MIN_ROWS
-        redraw = current_size != size
-        if redraw:
-            was_paused = size is None or size.columns < MIN_COLUMNS or size.lines < MIN_ROWS
-            if was_paused and not paused:
-                next_fall = now + FALL_INTERVAL
-            size = current_size
+        key = read_key(msvcrt)
+        if key == "q":
+            return
+        mode_changed = match.select_mode(key, now)
+        needs_resize = columns < match.minimum_columns or rows < MIN_ROWS
+        redraw = current_size != size or mode_changed
+        if too_small and not needs_resize:
+            match.restart_fall(now)
+        size, too_small = current_size, needs_resize
 
-        if msvcrt.kbhit():
-            key = msvcrt.getwch().lower()
-            if key in ("\x00", "\xe0"):
-                msvcrt.getwch()
-            elif key == "q":
-                return
-            elif not paused and game.active is not None:
-                if key in ("a", "d"):
-                    redraw = game.move(-1 if key == "a" else 1) or redraw
-                elif key == "s":
-                    redraw = game.step_down() or redraw
-                elif key == "w":
-                    redraw = game.rotate() or redraw
-
-        if not paused and game.active is not None and now >= next_fall:
-            game.step_down()
-            next_fall = now + FALL_INTERVAL
-            redraw = True
+        if not too_small:
+            redraw = match.command(key) or redraw
+            redraw = match.tick(now) or redraw
         if redraw:
-            draw(resize_message(columns, rows) if paused else frame(game))
+            lines = resize_message(columns, rows, match.minimum_columns) if too_small else match_frame(match)
+            draw(lines)
         time.sleep(0.02)
 
 
