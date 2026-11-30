@@ -2,7 +2,7 @@
 
 在 Windows 10 或 11 的 Windows Terminal、PowerShell 或命令提示符运行。需要 Python 3.10 或以上，游戏和测试均只用标准库。
 
-解压后在 `week10_tetris` 文件夹打开终端，确认窗口至少有 40 列、28 行，然后运行：
+解压后在 `tetris` 文件夹打开终端，确认窗口至少有 40 列、28 行，然后运行：
 
 ```powershell
 py tetris.py
