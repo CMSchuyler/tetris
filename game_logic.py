@@ -5,6 +5,8 @@ from random import choice
 
 WIDTH = 10
 HEIGHT = 20
+INITIAL_FALL_INTERVAL = 0.5
+CLEARS_PER_LEVEL = 10
 
 SHAPES = {
     "I": ("....", "####", "....", "...."),
@@ -49,7 +51,17 @@ class Game:
         self.board = [[0] * WIDTH for _ in range(HEIGHT)]
         self.active = None
         self.score = 0
+        self.clear_streak = 0
+        self.clear_events = 0
         self._spawn()
+
+    @property
+    def level(self):
+        return 1 + self.clear_events // CLEARS_PER_LEVEL
+
+    @property
+    def fall_interval(self):
+        return INITIAL_FALL_INTERVAL / (1 + 0.25 * (self.level - 1))
 
     def _spawn(self):
         piece = new_piece(choice(KINDS))
@@ -88,6 +100,12 @@ class Game:
             for x, y in self.active.cells():
                 self.board[y][x] = 1
             self.board, cleared = clear_lines(self.board)
-            self.score += cleared * 100
+            if cleared:
+                self.clear_events += 1
+                self.clear_streak += 1
+                multiplier = 2 if self.clear_streak >= 2 else 1
+                self.score += cleared * 100 * multiplier
+            else:
+                self.clear_streak = 0
             self._spawn()
         return True

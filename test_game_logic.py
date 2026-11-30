@@ -1,10 +1,15 @@
 import re
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from game_logic import HEIGHT, KINDS, WIDTH, Game, clear_lines, new_piece
-from tetris import frame, resize_message
+from tetris import Match, frame, match_frame, read_key, resize_message
+
+
+def prepare_double_clear(game):
+    game.board[-2:] = [[0, 0] + [1] * (WIDTH - 2) for _ in range(2)]
+    game.active = replace(new_piece("O"), x=0, y=HEIGHT - 2)
 
 
 class ClearLinesTests(unittest.TestCase):
@@ -119,6 +124,54 @@ class GameTests(unittest.TestCase):
         self.assertEqual(game.board, [[0] * WIDTH for _ in range(HEIGHT)])
 
     @patch("game_logic.choice", return_value="O")
+    def test_combo_doubles_each_clear_after_the_first(self, _):
+        game = Game()
+        game.board[-6:] = [[0, 0] + [1] * (WIDTH - 2) for _ in range(6)]
+        for expected_streak, expected_score in ((1, 200), (2, 600), (3, 1000)):
+            game.active = replace(game.active, x=0, y=HEIGHT - 2)
+            self.assertTrue(game.step_down())
+            self.assertEqual(game.score, expected_score)
+            self.assertEqual(game.clear_streak, expected_streak)
+
+    @patch("game_logic.choice", return_value="O")
+    def test_lock_without_clear_resets_combo(self, _):
+        game = Game()
+        nearly_full = [0, 0] + [1] * (WIDTH - 2)
+        game.board[-1] = nearly_full.copy()
+        game.active = replace(game.active, x=0, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (100, 1))
+
+        game.step_down()  # A fall without locking leaves the streak intact.
+        self.assertEqual((game.score, game.clear_streak), (100, 1))
+        game.active = replace(game.active, x=2, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (100, 0))
+
+        game.board[-2] = [0] * WIDTH
+        game.board[-1] = nearly_full.copy()
+        game.active = replace(game.active, x=0, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (200, 1))
+
+    @patch("game_logic.choice", return_value="O")
+    def test_speed_increases_every_ten_clear_events(self, _):
+        game = Game()
+        self.assertEqual((game.clear_events, game.level, game.fall_interval), (0, 1, 0.5))
+        for count in range(1, 21):
+            prepare_double_clear(game)
+            game.step_down()
+            self.assertEqual(game.clear_events, count)
+            if count == 9:
+                game.active = replace(game.active, x=0, y=HEIGHT - 2)
+                game.step_down()
+                self.assertEqual((game.clear_events, game.level, game.fall_interval), (9, 1, 0.5))
+            elif count in (10, 19):
+                self.assertEqual((game.level, game.fall_interval), (2, 0.4))
+        self.assertEqual(game.level, 3)
+        self.assertAlmostEqual(game.fall_interval, 1 / 3)
+
+    @patch("game_logic.choice", return_value="O")
     def test_blocked_spawn_ends_and_freezes_game(self, _):
         game = Game()
         game.active = replace(game.active, x=0, y=HEIGHT - 2)
@@ -130,6 +183,115 @@ class GameTests(unittest.TestCase):
         self.assertFalse(game.rotate())
         self.assertFalse(game.step_down())
         self.assertEqual(game.board, before)
+
+
+class MatchTests(unittest.TestCase):
+    @patch("game_logic.choice", return_value="T")
+    def test_mode_switch_starts_fresh_boards(self, _):
+        match = Match(0)
+        solo = match.players[0].game
+        solo.score = 100
+        self.assertFalse(match.select_mode("1", 1))
+        self.assertIs(match.players[0].game, solo)
+
+        self.assertTrue(match.select_mode("2", 2))
+        self.assertEqual(len(match.players), 2)
+        left, right = (player.game for player in match.players)
+        self.assertEqual((left.score, right.score), (0, 0))
+        self.assertIsNot(left.board, right.board)
+        self.assertTrue(match.select_mode("1", 3))
+        self.assertEqual(len(match.players), 1)
+        self.assertEqual(match.minimum_columns, 40)
+        self.assertIsNot(match.players[0].game, left)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_duo_controls_route_to_one_board(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        right_start = right.active
+        self.assertTrue(match.command("a", 0))
+        self.assertEqual(left.active.x, 2)
+        self.assertEqual(right.active, right_start)
+        left_before = left.active
+        for key in ("right", "up", "down"):
+            self.assertTrue(match.command(key, 0))
+        self.assertEqual((right.active.x, right.active.y), (4, 1))
+        self.assertNotEqual(right.active.grid, right_start.grid)
+        self.assertEqual(left.active, left_before)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_surviving_board_continues_falling(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        self.assertTrue(match.tick(0.5))
+        self.assertEqual((left.active.y, right.active.y), (1, 1))
+        left.active = None
+        self.assertTrue(match.tick(1.0))
+        self.assertIsNone(left.active)
+        self.assertEqual(right.active.y, 2)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_pause_keeps_both_boards_and_remaining_fall_time(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        left.board[-1][0] = 1
+        left.score = 100
+        pieces = (left.active, right.active)
+
+        self.assertTrue(match.command("p", 0.25))
+        self.assertTrue(any(line.count("Paused") == 2 for line in match_frame(match)))
+        self.assertFalse(match.command("s", 1))
+        self.assertFalse(match.command("up", 1))
+        self.assertFalse(match.tick(1))
+        match.restart_fall(2)  # Resizing while paused preserves the manual pause.
+        self.assertEqual((left.active, right.active), pieces)
+        self.assertEqual((left.score, left.board[-1][0]), (100, 1))
+
+        self.assertTrue(match.command("p", 4))
+        self.assertFalse(match.tick(4.24))
+        self.assertTrue(match.tick(4.25))
+        self.assertEqual((left.active.y, right.active.y), (1, 1))
+
+    def test_switching_mode_clears_pause_for_new_round(self):
+        match = Match(0)
+        self.assertTrue(match.command("p", 0.25))
+        self.assertTrue(match.select_mode("2", 1))
+        self.assertIsNone(match.paused_at)
+        self.assertTrue(match.tick(1.5))
+
+    @patch("game_logic.choice", return_value="O")
+    def test_manual_clear_reschedules_only_the_players_own_gravity(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = match.players
+        left.game.clear_events = 9
+        prepare_double_clear(left.game)
+
+        self.assertTrue(match.command("s", 0.05))
+        self.assertEqual((left.game.level, right.game.level), (2, 1))
+        self.assertEqual((left.game.score, right.game.score), (200, 0))
+        self.assertAlmostEqual(left.next_fall, 0.45)
+        self.assertEqual(right.next_fall, 0.5)
+        self.assertFalse(match.tick(0.44))
+        self.assertTrue(match.tick(0.46))
+        self.assertEqual((left.game.active.y, right.game.active.y), (1, 0))
+        self.assertTrue(match.tick(0.5))
+        self.assertEqual((left.game.active.y, right.game.active.y), (1, 1))
+
+    @patch("game_logic.choice", return_value="O")
+    def test_automatic_clear_applies_faster_interval_to_next_piece(self, _):
+        match = Match(0)
+        player = match.players[0]
+        player.game.clear_events = 9
+        prepare_double_clear(player.game)
+        self.assertTrue(match.tick(0.5))
+        self.assertAlmostEqual(player.next_fall, 0.9)
+        self.assertFalse(match.tick(0.89))
+        self.assertTrue(match.tick(0.9))
+        self.assertEqual(player.game.active.y, 1)
 
 
 class TerminalFrameTests(unittest.TestCase):
@@ -148,6 +310,24 @@ class TerminalFrameTests(unittest.TestCase):
         lines = resize_message(12, 2)
         self.assertEqual(len(lines), 2)
         self.assertLess(max(map(len, lines)), 12)
+
+    def test_duo_frame_fits_and_displays_each_score(self):
+        match = Match(0)
+        match.select_mode("2", 0)
+        match.players[0].game.score = 100
+        match.players[1].game.score = 200
+        lines = [re.sub(r"\x1b\[[\d;]*m", "", line) for line in match_frame(match)]
+        self.assertLessEqual(len(lines), 28)
+        self.assertLess(max(map(len, lines)), match.minimum_columns)
+        self.assertTrue(any("Score 100" in line and "Score 200" in line for line in lines))
+        self.assertIn("Resize to 50 x 28", resize_message(49, 28, match.minimum_columns))
+
+    def test_windows_extended_keys_decode_to_arrows(self):
+        for extended, arrow in (("K", "left"), ("M", "right"), ("P", "down"), ("H", "up")):
+            with self.subTest(arrow=arrow):
+                console = Mock()
+                console.getwch.side_effect = ["\xe0", extended]
+                self.assertEqual(read_key(console), arrow)
 
 
 if __name__ == "__main__":

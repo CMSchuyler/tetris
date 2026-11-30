@@ -71,3 +71,7 @@ py -B -m unittest -v test_game_logic.ClearLinesTests.test_clear_one_full_row
 ## 游戏操作录屏
 
 [观看 19 秒的终端操作录屏](evidence/gameplay.mp4)。录屏采集自上述 Windows 伪控制台的实时画面，按键由脚本发送。演示把随机种子设为 `1025`，便于复现前三块 O、I、I 的消行过程。平常运行 `py tetris.py` 时随机生成方块。视频展示了自动下落、尺寸暂停、移动和旋转、消行计分、游戏结束与退出。
+
+## 后续迭代
+
+单人基线上增加了双人切换、手动暂停、连击和加速。本轮的规则取舍和测试结果见 [迭代说明](iteration.md)。
