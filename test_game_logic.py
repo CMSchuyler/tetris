@@ -157,12 +157,12 @@ class MatchTests(unittest.TestCase):
         match.select_mode("2", 0)
         left, right = (player.game for player in match.players)
         right_start = right.active
-        self.assertTrue(match.command("a"))
+        self.assertTrue(match.command("a", 0))
         self.assertEqual(left.active.x, 2)
         self.assertEqual(right.active, right_start)
         left_before = left.active
         for key in ("right", "up", "down"):
-            self.assertTrue(match.command(key))
+            self.assertTrue(match.command(key, 0))
         self.assertEqual((right.active.x, right.active.y), (4, 1))
         self.assertNotEqual(right.active.grid, right_start.grid)
         self.assertEqual(left.active, left_before)
@@ -178,6 +178,36 @@ class MatchTests(unittest.TestCase):
         self.assertTrue(match.tick(1.0))
         self.assertIsNone(left.active)
         self.assertEqual(right.active.y, 2)
+
+    @patch("game_logic.choice", return_value="T")
+    def test_pause_keeps_both_boards_and_remaining_fall_time(self, _):
+        match = Match(0)
+        match.select_mode("2", 0)
+        left, right = (player.game for player in match.players)
+        left.board[-1][0] = 1
+        left.score = 100
+        pieces = (left.active, right.active)
+
+        self.assertTrue(match.command("p", 0.25))
+        self.assertTrue(any(line.count("Paused") == 2 for line in match_frame(match)))
+        self.assertFalse(match.command("s", 1))
+        self.assertFalse(match.command("up", 1))
+        self.assertFalse(match.tick(1))
+        match.restart_fall(2)  # Resizing while paused preserves the manual pause.
+        self.assertEqual((left.active, right.active), pieces)
+        self.assertEqual((left.score, left.board[-1][0]), (100, 1))
+
+        self.assertTrue(match.command("p", 4))
+        self.assertFalse(match.tick(4.24))
+        self.assertTrue(match.tick(4.25))
+        self.assertEqual((left.active.y, right.active.y), (1, 1))
+
+    def test_switching_mode_clears_pause_for_new_round(self):
+        match = Match(0)
+        self.assertTrue(match.command("p", 0.25))
+        self.assertTrue(match.select_mode("2", 1))
+        self.assertIsNone(match.paused_at)
+        self.assertTrue(match.tick(1.5))
 
 
 class TerminalFrameTests(unittest.TestCase):

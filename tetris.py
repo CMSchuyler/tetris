@@ -15,7 +15,7 @@ STACK = "\x1b[93m"
 FALL_INTERVAL = 0.5
 MIN_COLUMNS, MIN_ROWS = 40, 28
 DUAL_COLUMNS = 50
-MODE_HINT = "1 Solo  2 Duo  Q Quit"
+MODE_HINT = "1 Solo  2 Duo  P Pause/Resume  Q Quit"
 CONTROLS = (
     {"a": "left", "d": "right", "s": "down", "w": "rotate"},
     {"left": "left", "right": "right", "down": "down", "up": "rotate"},
@@ -35,6 +35,7 @@ class Match:
 
     def _new_round(self, count, now):
         self.players = tuple(Player(Game(), now + FALL_INTERVAL) for _ in range(count))
+        self.paused_at = None
 
     @property
     def minimum_columns(self):
@@ -47,10 +48,16 @@ class Match:
         return True
 
     def restart_fall(self, now):
-        for player in self.players:
-            player.next_fall = now + FALL_INTERVAL
+        if self.paused_at is None:
+            for player in self.players:
+                player.next_fall = now + FALL_INTERVAL
 
-    def command(self, key):
+    def command(self, key, now):
+        if key == "p":
+            return self._toggle_pause(now)
+        if self.paused_at is not None:
+            return False
+
         for player, controls in zip(self.players, CONTROLS):
             game = player.game
             action = controls.get(key)
@@ -62,7 +69,21 @@ class Match:
                 return game.step_down()
         return False
 
+    def _toggle_pause(self, now):
+        if self.paused_at is not None:
+            duration = now - self.paused_at
+            for player in self.players:
+                player.next_fall += duration
+            self.paused_at = None
+        elif any(player.game.active is not None for player in self.players):
+            self.paused_at = now
+        else:
+            return False
+        return True
+
     def tick(self, now):
+        if self.paused_at is not None:
+            return False
         changed = False
         for player in self.players:
             if now >= player.next_fall and player.game.step_down():
@@ -89,15 +110,17 @@ def board_lines(game):
     return lines
 
 
-def game_status(game):
-    return "Playing" if game.active is not None else "Game over"
+def game_status(game, paused):
+    if game.active is None:
+        return "Game over"
+    return "Paused" if paused else "Playing"
 
 
-def frame(game):
+def frame(game, paused=False):
     lines = [f"{ACCENT}TERMINAL TETRIS / SOLO{RESET}", *board_lines(game)]
     lines[3] += f"  {ACCENT}Score {game.score}{RESET}"
     lines[6] += f"  {MUTED}STATE{RESET}"
-    lines[7] += f"  {game_status(game)}"
+    lines[7] += f"  {game_status(game, paused)}"
     if game.active is None:
         lines.append(f"Final score {game.score}")
     else:
@@ -107,21 +130,22 @@ def frame(game):
 
 
 def match_frame(match):
+    paused = match.paused_at is not None
     if len(match.players) == 1:
-        return frame(match.players[0].game)
+        return frame(match.players[0].game, paused)
 
     left, right = (player.game for player in match.players)
     lines = [f"{ACCENT}TERMINAL TETRIS / DUO{RESET}", f"{'P1 | A/D/S/W':26}P2 | Arrows"]
     lines.extend(f"{a}    {b}" for a, b in zip(board_lines(left), board_lines(right)))
     left_score, right_score = f"Score {left.score}", f"Score {right.score}"
     lines.append(f"{left_score:26}{right_score}")
-    lines.append(f"{game_status(left):26}{game_status(right)}")
+    lines.append(f"{game_status(left, paused):26}{game_status(right, paused)}")
     lines.append(MODE_HINT)
     return lines
 
 
 def resize_message(columns, rows, minimum_columns=MIN_COLUMNS):
-    lines = (f"Resize to {minimum_columns} x {MIN_ROWS}", f"Paused | {MODE_HINT}")
+    lines = (f"Resize to {minimum_columns} x {MIN_ROWS}", "Paused | 1 Solo  2 Duo  Q Quit")
     if columns <= len(lines[0]):
         lines = ("Resize window", f"{minimum_columns} x {MIN_ROWS} min", "Q Quit")
     return [line[:max(0, columns - 1)] for line in lines[:rows]]
@@ -186,7 +210,7 @@ def play():
         size, too_small = current_size, needs_resize
 
         if not too_small:
-            redraw = match.command(key) or redraw
+            redraw = match.command(key, now) or redraw
             redraw = match.tick(now) or redraw
         if redraw:
             lines = resize_message(columns, rows, match.minimum_columns) if too_small else match_frame(match)
