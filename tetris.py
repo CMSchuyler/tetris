@@ -12,7 +12,6 @@ RESET = "\x1b[0m"
 ACCENT = "\x1b[1;96m"
 MUTED = "\x1b[90m"
 STACK = "\x1b[93m"
-FALL_INTERVAL = 0.5
 MIN_COLUMNS, MIN_ROWS = 40, 28
 DUAL_COLUMNS = 50
 MODE_HINT = "1 Solo  2 Duo  P Pause/Resume  Q Quit"
@@ -26,7 +25,7 @@ ARROW_KEYS = {"K": "left", "M": "right", "P": "down", "H": "up"}
 @dataclass
 class Player:
     game: Game
-    next_fall: float
+    next_fall: float = 0.0
 
 
 class Match:
@@ -34,8 +33,9 @@ class Match:
         self._new_round(1, now)
 
     def _new_round(self, count, now):
-        self.players = tuple(Player(Game(), now + FALL_INTERVAL) for _ in range(count))
         self.paused_at = None
+        self.players = tuple(Player(Game()) for _ in range(count))
+        self.restart_fall(now)
 
     @property
     def minimum_columns(self):
@@ -50,7 +50,7 @@ class Match:
     def restart_fall(self, now):
         if self.paused_at is None:
             for player in self.players:
-                player.next_fall = now + FALL_INTERVAL
+                player.next_fall = now + player.game.fall_interval
 
     def command(self, key, now):
         if key == "p":
@@ -66,7 +66,11 @@ class Match:
             if action == "rotate":
                 return game.rotate()
             if action == "down":
-                return game.step_down()
+                previous_level = game.level
+                changed = game.step_down()
+                if game.level != previous_level:
+                    player.next_fall = now + game.fall_interval
+                return changed
         return False
 
     def _toggle_pause(self, now):
@@ -87,7 +91,7 @@ class Match:
         changed = False
         for player in self.players:
             if now >= player.next_fall and player.game.step_down():
-                player.next_fall = now + FALL_INTERVAL
+                player.next_fall = now + player.game.fall_interval
                 changed = True
         return changed
 
@@ -122,6 +126,7 @@ def frame(game, paused=False):
     lines[6] += f"  {MUTED}STATE{RESET}"
     lines[7] += f"  {game_status(game, paused)}"
     lines[9] += f"  Combo {game.clear_streak}"
+    lines[10] += f"  Level {game.level}"
     if game.active is None:
         lines.append(f"Final score {game.score}")
     else:
@@ -141,7 +146,9 @@ def match_frame(match):
     left_score, right_score = f"Score {left.score}", f"Score {right.score}"
     lines.append(f"{left_score:26}{right_score}")
     lines.append(f"{game_status(left, paused):26}{game_status(right, paused)}")
-    lines.append(f"{f'Combo {left.clear_streak}':26}Combo {right.clear_streak}")
+    left_stats = f"Combo {left.clear_streak} | Lv {left.level}"
+    right_stats = f"Combo {right.clear_streak} | Lv {right.level}"
+    lines.append(f"{left_stats:26}{right_stats}")
     lines.append(MODE_HINT)
     return lines
 
@@ -215,7 +222,10 @@ def play():
             redraw = match.command(key, now) or redraw
             redraw = match.tick(now) or redraw
         if redraw:
-            lines = resize_message(columns, rows, match.minimum_columns) if too_small else match_frame(match)
+            if too_small:
+                lines = resize_message(columns, rows, match.minimum_columns)
+            else:
+                lines = match_frame(match)
             draw(lines)
         time.sleep(0.02)
 
