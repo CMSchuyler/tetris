@@ -119,6 +119,37 @@ class GameTests(unittest.TestCase):
         self.assertEqual(game.board, [[0] * WIDTH for _ in range(HEIGHT)])
 
     @patch("game_logic.choice", return_value="O")
+    def test_combo_doubles_each_clear_after_the_first(self, _):
+        game = Game()
+        game.board[-6:] = [[0, 0] + [1] * (WIDTH - 2) for _ in range(6)]
+        for expected_streak, expected_score in ((1, 200), (2, 600), (3, 1000)):
+            game.active = replace(game.active, x=0, y=HEIGHT - 2)
+            self.assertTrue(game.step_down())
+            self.assertEqual(game.score, expected_score)
+            self.assertEqual(game.clear_streak, expected_streak)
+
+    @patch("game_logic.choice", return_value="O")
+    def test_lock_without_clear_resets_combo(self, _):
+        game = Game()
+        nearly_full = [0, 0] + [1] * (WIDTH - 2)
+        game.board[-1] = nearly_full.copy()
+        game.active = replace(game.active, x=0, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (100, 1))
+
+        game.step_down()  # A fall without locking leaves the streak intact.
+        self.assertEqual((game.score, game.clear_streak), (100, 1))
+        game.active = replace(game.active, x=2, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (100, 0))
+
+        game.board[-2] = [0] * WIDTH
+        game.board[-1] = nearly_full.copy()
+        game.active = replace(game.active, x=0, y=HEIGHT - 2)
+        game.step_down()
+        self.assertEqual((game.score, game.clear_streak), (200, 1))
+
+    @patch("game_logic.choice", return_value="O")
     def test_blocked_spawn_ends_and_freezes_game(self, _):
         game = Game()
         game.active = replace(game.active, x=0, y=HEIGHT - 2)

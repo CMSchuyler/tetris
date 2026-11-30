@@ -49,6 +49,7 @@ class Game:
         self.board = [[0] * WIDTH for _ in range(HEIGHT)]
         self.active = None
         self.score = 0
+        self.clear_streak = 0
         self._spawn()
 
     def _spawn(self):
@@ -88,6 +89,11 @@ class Game:
             for x, y in self.active.cells():
                 self.board[y][x] = 1
             self.board, cleared = clear_lines(self.board)
-            self.score += cleared * 100
+            if cleared:
+                self.clear_streak += 1
+                multiplier = 2 if self.clear_streak >= 2 else 1
+                self.score += cleared * 100 * multiplier
+            else:
+                self.clear_streak = 0
             self._spawn()
         return True

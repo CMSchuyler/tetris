@@ -121,6 +121,7 @@ def frame(game, paused=False):
     lines[3] += f"  {ACCENT}Score {game.score}{RESET}"
     lines[6] += f"  {MUTED}STATE{RESET}"
     lines[7] += f"  {game_status(game, paused)}"
+    lines[9] += f"  Combo {game.clear_streak}"
     if game.active is None:
         lines.append(f"Final score {game.score}")
     else:
@@ -140,6 +141,7 @@ def match_frame(match):
     left_score, right_score = f"Score {left.score}", f"Score {right.score}"
     lines.append(f"{left_score:26}{right_score}")
     lines.append(f"{game_status(left, paused):26}{game_status(right, paused)}")
+    lines.append(f"{f'Combo {left.clear_streak}':26}Combo {right.clear_streak}")
     lines.append(MODE_HINT)
     return lines
 
